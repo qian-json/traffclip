@@ -4,7 +4,7 @@ Start here. This file is the entry point for any agent or new maintainer; `docs.
 
 ## Read first
 
-1. `docs.md` — the handoff document: what the app is, the owner's working rules, constraints, code map, external facts, interface decisions, testing, open items. Read "Working with the owner" and "Constraints" before changing anything.
+1. `docs.md` — the handoff document: what the app is, the owner's dated decisions ("Owner decisions": check before undoing anything), the owner's working rules, constraints, code map, external facts, interface decisions, testing, open items. Read "Working with the owner" and "Constraints" before changing anything.
 2. `README.md` — user-facing usage. Keep it in step with the interface.
 
 ## Non-negotiables

@@ -40,6 +40,33 @@ Handoff document for traffclip. A new maintainer, human or agent, should be able
 - Cut redundant interface: if two elements say or do the same thing, remove one. Examples: the LIVE tag (removed, the moving picture says it), the favorites section (removed, the star filter does it), panel-title counts beside a badge (removed).
 - Owner decisions to keep unless asked: the floating clapperboard badge on every clip (requested as "like a like on a livestream"); the big round play button; icons on Scan, Live, Clips, Grid, Map; count badges on Live and Clips; "Search 518 cameras" placeholder together with the heading count; dark-only theme.
 
+## Owner decisions
+
+The owner's calls, dated, in the owner's words where recorded. Before undoing or contradicting one, stop and ask: keep the old call or take the new one? Record the answer here (mark a replaced call with the date, or note a reaffirmation). Agent choices elsewhere in this file are not owner calls and may change with a one-line note.
+
+- 2026-09-29: static files only, zero dependencies, runs without a web server.
+- 2026-09-29: renamed from 511la to traffclip; more sources beyond 511LA are planned.
+- 2026-09-29: super minimal styling.
+- 2026-09-30: large view takes most of the page, never the browser's real fullscreen; × and Esc return.
+- 2026-09-30: clip button is bigger than everything else in a tile.
+- 2026-09-30: no queue toggle; clips always go to the list ("forget the queue toggle").
+- 2026-09-30: every clip floats a clapperboard badge ("like a like on a livestream"); merges show the count of clips joined, 2 on the first merge.
+- 2026-10-01: favorites; map view; floating windows; one camera at a time setting.
+- 2026-10-01: the header must not reflow ("it keeps snapping the UI around").
+- 2026-10-02: anomaly scan success bar: at least 20% of flagged cameras are real; false alarms are fine.
+- 2026-10-04: dark redesign accepted ("it looks alright go ahead and update it").
+- 2026-10-04: region picker is a custom dropdown, not a native select.
+- 2026-10-05: keep icons on buttons (clapperboard on Clips, icon on Scan) and the big round play button; record is a red dot, stop a square, clip the clapperboard ("why'd you make the buttons boring").
+- 2026-10-05: no LIVE tag ("no shit it's live"); no favorites section, the star filter stays ("one of them has got to go and it isn't the second").
+- 2026-10-05: favorites filter preserves the grid scroll.
+- 2026-10-05: clicking a whole idle tile plays it; stopping stays on the corner square.
+- 2026-10-05: scan button opens a small menu with start, progress, and stats.
+- 2026-10-05: camera panels stay open while working with cameras ("i click window and the thing just closes").
+- 2026-10-06: the live-cameras menu lives in the header.
+- 2026-10-07: keep "Search 518 cameras" and the heading count; keep the count badges; no toast for a plain clip, keep the badge.
+- 2026-10-07: panel title "Live", not "Playing".
+- 2026-10-07: docs must let a fresh session pick the project up with no chat history.
+
 ## Constraints
 
 - The deliverable is static files only. Opening `index.html` from disk (`file://`) must work with no web server, build step, install, or third-party code.

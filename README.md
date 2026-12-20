@@ -9,7 +9,7 @@ Open `index.html` in Chrome. No server, no install, no dependencies.
 - **Red dot**: records until you press the square.
 - **Window icon** (corner, on hover): opens the camera in a small window you can drag and resize while you use the rest of the app. In its bar, the target icon finds the camera in the grid or on the map, and the expand icon (or a double-click on the bar) opens it large.
 - **Expand icon** (corner, on hover): opens the camera large. Esc closes it.
-- **All regions**: narrows the grid and the map to one region.
+- **All regions**: narrows the grid and the map to one region. **Clear filters**, next to the camera count, undoes the search, region, and star filter at once.
 - **Clips** (top right): every clip and recording lands in this list. Save them all or one at a time.
 - **Star** (next to a camera's name): marks a favorite. The star in the header shows only favorites; press it again to get back to the same spot in the full grid.
 - **Live** (top right): lists every playing camera with a live thumbnail. Find, enlarge, pop out, or stop each one, or stop them all.

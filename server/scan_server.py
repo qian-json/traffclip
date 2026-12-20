@@ -382,8 +382,20 @@ class Handler(BaseHTTPRequestHandler):
             g = np.random.default_rng(0).integers(0, 200, W * H, dtype=np.uint8)
             t = time.time()
             similarity(describe(g), describe(g[::-1].copy()))
-            return self.send(200, {"compare_seconds": round(time.time() - t, 3), "jobs_running": sum(
-                not j["finished"] for j in list(_jobs.values()))})
+            out = {"compare_seconds": round(time.time() - t, 3),
+                   "jobs_running": sum(not j["finished"] for j in list(_jobs.values()))}
+            if "full" in self.path:
+                t = time.time()
+                subprocess.run(["ffmpeg", "-version"], capture_output=True)
+                out["ffmpeg_start_seconds"] = round(time.time() - t, 3)
+                t = time.time()
+                data = newest_segment(CAMS["br-cam-001"]["url"])
+                out["download_seconds"] = round(time.time() - t, 3)
+                t = time.time()
+                keyframe_median(data)
+                out["decode_seconds"] = round(time.time() - t, 3)
+                out["segment_kb"] = len(data) // 1024
+            return self.send(200, out)
         if path.startswith("/scan/"):
             with _lock:
                 job = _jobs.get(path[6:])

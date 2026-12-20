@@ -51,6 +51,7 @@ DECODERS = 2        # ffmpeg processes at a time; the free plan has 512 MB and a
 FRESH = 120         # a camera sampled this recently (s) is not downloaded again
 LAST_KEEP = 3 * 3600
 JOB_KEEP = 15 * 60
+ABANDON = 30        # a scan nobody has polled for this long (s) stops downloading
 UA = "Mozilla/5.0 traffclip-scan"
 
 
@@ -311,7 +312,7 @@ def pool_for(host):
 
 def start_job(ids):
     ids = [i for i in dict.fromkeys(ids) if i in CAMS]
-    job = {"done": 0, "total": len(ids), "finished": False, "at": time.time(), "t": time.time(),
+    job = {"done": 0, "total": len(ids), "finished": False, "at": time.time(), "t": time.time(), "seen": time.time(),
            "results": [], "offline": 0, "unclear": 0}
     jid = secrets.token_urlsafe(9)
     with _lock:
@@ -320,7 +321,8 @@ def start_job(ids):
         _jobs[jid] = job
 
     def one(cam_id):
-        out = sample(cam_id)
+        # the page stopped the scan or went away: skip the remaining cameras
+        out = "offline" if time.time() - job["seen"] > ABANDON else sample(cam_id)
         with _lock:
             if out == "offline":
                 job["offline"] += 1
@@ -375,9 +377,18 @@ class Handler(BaseHTTPRequestHandler):
                 body = {"ok": True, "cameras": len(CAMS), "refs": bool(_refs),
                         "sampled": _timing["cameras"], "seconds_per_camera": per}
             return self.send(200, body)
+        if path == "/bench":
+            # how much CPU this container really gets: one camera's comparison, idle or not
+            g = np.random.default_rng(0).integers(0, 200, W * H, dtype=np.uint8)
+            t = time.time()
+            similarity(describe(g), describe(g[::-1].copy()))
+            return self.send(200, {"compare_seconds": round(time.time() - t, 3), "jobs_running": sum(
+                not j["finished"] for j in list(_jobs.values()))})
         if path.startswith("/scan/"):
             with _lock:
                 job = _jobs.get(path[6:])
+                if job:
+                    job["seen"] = time.time()
                 body = dict(job, results=list(job["results"])) if job else None
             if not body:
                 return self.send(404, {"error": "no such scan"})

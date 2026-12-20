@@ -66,10 +66,12 @@ The owner's calls, dated, in the owner's words where recorded. Before undoing or
 - 2026-10-07: keep "Search 518 cameras" and the heading count; keep the count badges; no toast for a plain clip, keep the badge.
 - 2026-10-07: panel title "Live", not "Playing".
 - 2026-10-07: docs must let a fresh session pick the project up with no chat history.
+- 2026-12-20: optional cloud scan, chosen in settings (local or cloud), so a scan stops costing the user's connection 150 MB. No paid backend, ever. Hosted on Deployxa's hackathon offer (90 days of compute plus $10 credit); when that runs out, move it rather than pay. Fallback plan: GitHub Actions (see "Cloud scan").
 
 ## Constraints
 
 - The deliverable is static files only. Opening `index.html` from disk (`file://`) must work with no web server, build step, install, or third-party code.
+- The cloud scan server (`server/`) is optional. With the setting off, or with `SCAN_CLOUD` empty, the page never contacts it; the local scan stays the default.
 - Everything under `tools/` is maintenance tooling that regenerates data files. The page never runs or requires it.
 - Scripts are classic scripts sharing globals; ES modules fail under `file://`. Camera data is a script (`cameras.js`), not JSON fetched at runtime.
 - Icons are Lucide path data (ISC license, lucide-static 1.49.0: maximize, minimize, locate-fixed, play, square, merge, picture-in-picture-2, star, clapperboard, cctv, search, layout-grid, map, binoculars, circle-help, settings-2, download, x, chevron-down, plus, minus) inlined in `app.js` as the `ICON` map and rendered by `icon()`. Static markup names its icon with `data-icon="<key>"`; `app.js` fills those at load. Text glyphs (⌫, ●) are plain characters. New icons: copy path data from `https://unpkg.com/lucide-static@1.49.0/icons/<name>.svg`.
@@ -94,6 +96,8 @@ The owner's calls, dated, in the owner's words where recorded. Before undoing or
 | `basemap.js` | Generated map outlines (`window.BASEMAP`). Do not edit by hand. |
 | `refs.js` | Generated usual views for the scan (64×48 grayscale per camera, day and night, base64). Loaded on the first scan. About 4 MB. Do not edit by hand. |
 | `images/` | Generated placeholder stills, one per camera id. |
+| `server/scan_server.py` | Cloud scan server: the scan from `scan.js` ported to Python (numpy, ffmpeg), behind a small JSON API. Never loaded by the page. See "Cloud scan". |
+| `Dockerfile`, `.dockerignore` | Image for the cloud scan server: Python, ffmpeg, numpy, plus `cameras.js`, `refs.js`, and `server/`. |
 | `tools/refresh.py` | Rebuilds `cameras.js`, `images/`, and `refs.js`. |
 | `tools/names.json` | Camera names read from on-video captions. Overrides open-data names. |
 | `tools/locations.json` | Location cache and manual corrections. |
@@ -204,6 +208,17 @@ The owner's calls, dated, in the owner's words where recorded. Before undoing or
 - Browser storage: IndexedDB database `traffclip`, version 2, with stores `last` (previous scan per camera), `usual` (views marked usual, up to 6 per camera), and `scan` (the latest results, key `latest`, with JPEG thumbnails). Version 1 lacked `scan`; the upgrade keeps existing data. A tab still on version 1 blocks the upgrade; the scan then runs without storage until reload.
 - Cache: a completed scan, and each "Mark usual", rewrites `scan`. A page load restores results under 3 hours old (`SCAN_KEEP`), so a reload costs no download (owner confirmed this is enough, 2026-10-07). Auto-scan times its 10 minutes from the restored scan. Older results are ignored and the button reads "Scan". A scan interrupted by a reload saves nothing; the previous results stay.
 
+### Cloud scan
+
+- Why: a local scan downloads about 150 MB through the user's connection. The cloud scan runs the same sampling and comparison on a server and sends back only the flags: a few MB (mostly thumbnails) for a full scan.
+- Setting: "Scan in the cloud" (`localStorage` `traffclip.cloudscan`, off by default). It is hidden while `SCAN_CLOUD` at the top of `scan.js` is empty. That constant holds the server's base URL; change it when the server moves.
+- Flow: `runScan` posts the on-screen camera ids to `POST /scan`, polls `GET /scan/<job>` every second for `done`/`total` (the progress bar), and on `finished` takes `results`, `offline`, `unclear`. Results are the flagged cameras only, each with `home`, `moved`, `light`, `reason`, the 64×48 view (`gray`, base64), and a 192 px JPEG (`jpeg`, base64). Stop just stops polling. A failed request ends the scan like a stop with the toast "Cloud scan unavailable", keeping the previous results.
+- Server: `server/scan_server.py`, Python standard library plus numpy, and ffmpeg. Per camera it takes the newest segment, decodes keyframes only (`-skip_frame nokey`), scales them to 64×48 gray with area averaging (the same way `refresh.py` makes `refs.js`), takes the per-pixel median, and runs ports of `structure`, `describe`, `similarity`, and `regimes`. Four requests at a time per stream server, two ffmpeg processes at a time. A camera sampled in the last 2 minutes is not downloaded again (a second user or a spammed button costs nothing); the server keeps its own previous sample per camera for "moved since last scan". Jobs are forgotten after 15 minutes. CORS is open (`*`) because a `file://` page's origin is `null`.
+- Memory split: the server holds `refs.js` and the previous sample; the browser holds "Mark usual" views. The page drops a returned flag whose view matches a view marked usual (similarity ≥ 0.25), which gives the same answer as the local scan because marking usual only adds views. A cloud scan does not write the browser's `last` store.
+- Measured 2026-12-20 on a cloud container: Alexandria (17 cameras) in 9 s; all 518 in 93 s at about 100 MB of server memory; the finished response for 200 flags was 2.2 MB. DOTD answered from a datacenter IP.
+- Hosting: Deployxa (free hackathon offer: 90 days of compute plus $10 credit, from 2026-12-20). Deploys the repo's `Dockerfile`; the server listens on `$PORT` (default 8080). Deployxa's ordinary free plan is a 512 MB shared CPU that sleeps after 20 minutes without requests, so the first scan after a quiet spell waits for a cold start. Before day 90, check whether the account bills after the credit and cancel if it does.
+- Plan B if Deployxa ends or breaks: any host that runs the `Dockerfile` (Oracle Cloud Always Free ARM VM needs a card on signup but costs nothing). Or GitHub Actions, free for this public repository: a scheduled workflow runs the same scan and publishes a results JSON to GitHub Pages, which the page reads. Actions cannot serve the button directly: starting a run from the page would need a GitHub token in the page, and a runner takes 20–40 s to start. Scheduled runs are often 5–20 minutes late, can be skipped when GitHub is busy, and stop after 60 days without repository activity.
+
 ## Interface
 
 - Look (redesigned 2026-10-04 from a Claude Design mockup, since deleted, then toned down 2026-10-05 and 2026-10-07): dark only, neutral graphite (`--bg` #0F0F0F, no blue tint), small radii (2 px pictures and tags, 4 px controls, 6 px panels), no backdrop blur, light shadows. Color is reserved for state: red for recording and errors, amber for unusual. Monospace marks data: the wordmark, counts, times, keys, and tags. Primary actions (Clip, Save all) are light buttons on the dark ground. Tokens live on `:root` in `style.css`.
@@ -218,7 +233,7 @@ The owner's calls, dated, in the owner's words where recorded. Before undoing or
 - Windows: the window icon opens a floating, non-modal window and connects the camera. The bar drags it (120 px always stays on screen); the corner resizes it (CSS `resize`). Bar: name (red dot while recording), find, large view (also double-click on the bar), play or stop, clip, close. Find shows the camera in the current view: on the map it centers and pulses the dot (zooming to about 60 km across); in the grid, or without a location, it scrolls to the tile and outlines it. Filters hiding it are cleared first ("Filters cleared" toast). Closing a window leaves the camera connected; "One camera at a time" never disconnects a windowed camera.
 - Live menu (header Live button): one row per playing camera with a live thumbnail, region, recording time, and connection trouble, plus find, large view, window, and stop; "Stop all". Empty: "Nothing is playing."
 - Clips panel: rows show the camera's still, "Clip", "Recording", or "N clips merged", length, time, "saved" when kept after saving, and save and remove icons. Save all; Clear needs a second click within 3 s.
-- Settings: clip length; merge overlapping clips; one camera at a time ("Recording and windowed cameras stay on."); remove clips after saving; scan every 10 minutes ("About 150 MB per scan."); keys (`*` = every playing camera; rows list favorites first, then playing cameras and any camera with a key) with the keycap hint `esc` cancel, `⌫` clear.
+- Settings: clip length; merge overlapping clips; one camera at a time ("Recording and windowed cameras stay on."); remove clips after saving; scan every 10 minutes ("About 150 MB per scan.", or "A few MB per scan." in the cloud); scan in the cloud ("A server downloads the video; results only come here."; hidden while `SCAN_CLOUD` is empty); keys (`*` = every playing camera; rows list favorites first, then playing cameras and any camera with a key) with the keycap hint `esc` cancel, `⌫` clear.
 - Help (?): seven numbered steps; the only guide in the interface.
 - Region picker: a button holding the value ("" for all) plus a listbox with camera counts. ArrowDown opens it; arrows, Home, End, and type-ahead move; Enter or click picks; key presses inside do not reach clip keybinds. Picking dispatches `change` on the button; the map fits the region.
 - Map: a fixed layer under the header; the grid stays underneath so the large view and scroll position survive. Drag pans, the wheel and +/− zoom, the target button fits the visible cameras. Dots keep a constant screen size through the `--u` CSS variable. Gray dots idle, stars favorites, white with a ring playing, red recording, amber ring unusual; a legend explains them. Hovering shows the name, region, and for a playing camera its live picture. Clips taken while the map shows pulse the dot instead of floating a badge. City labels are normal-case sans.
@@ -245,7 +260,7 @@ These facts were removed from the screen on purpose (hints and disclaimers read 
 
 ## Storage
 
-- `localStorage` keys, prefixed `traffclip.`: `keys`, `replay`, `merge`, `solo`, `autoremove`, `favs`, `favonly`, `view`, `autoscan`. Older builds also wrote `welcomed`; it is unused.
+- `localStorage` keys, prefixed `traffclip.`: `keys`, `replay`, `merge`, `solo`, `autoremove`, `favs`, `favonly`, `view`, `autoscan`, `cloudscan`. Older builds also wrote `welcomed`; it is unused.
 - IndexedDB `traffclip` (scan memory and cache); see "Anomaly scan".
 
 ## Testing
@@ -269,6 +284,7 @@ These facts were removed from the screen on purpose (hints and disclaimers read 
 - Alexandria night views look unreliable: a 2026-10-03 23:47 scan flagged 11 of 17 cameras at 1–11% similarity. Recapture with `--refs night`.
 - After more than three player errors in 60 s, playback stays stopped (the error shows after the region) until the camera is reconnected; fetching and clips continue. Self-healing on a later tick is an open option.
 - Map city labels can overlap camera dots.
+- Cloud scan: the Deployxa offer ends about 2027-03-20; move the server before then (see "Cloud scan").
 - At phone width the header wraps to about a third of the screen.
 - De-AI audit of 2026-10-07: applied the map labels, hints, onboarding line, panel-title counts, the Live panel title (was "Playing"), empty states, scan disclaimer, tooltip casing, settings hints, large-view Esc hint, keys hint, plain-clip toast, map note, and scan icon. Still awaiting the owner's decision: monospace wordmark; Help's numbered bold-lead steps; "·" separators (14 in the interface); UNUSUAL tag; scan-menu stats grid; the unusual count shown four times; "N% match"; "Camera" legend entry; the clip badge's sway and drift; 3D keycaps; REC tag styling; dark-only theme; Lucide everywhere; white primary buttons. Kept by choice: count badges, the round play button, the floating clip badge.
 

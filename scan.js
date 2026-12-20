@@ -15,6 +15,8 @@ const SCAN_STRUCTURE = 0.1;   // less edge structure than this (dark, glare, rai
 const SCAN_PER_HOST = 4;
 const SCAN_EVERY = 10 * 60e3;
 const SCAN_KEEP = 3 * 3600e3; // a page load restores saved results younger than this
+// The cloud scan server (server/scan_server.py). Empty hides the setting.
+const SCAN_CLOUD = '';
 const scanState = { running: null, results: new Map(), at: null, scanned: 0, offline: 0, unclear: 0, lastEnd: 0, done: 0, total: 0 };
 
 const scanBtn = document.getElementById('scan-btn');
@@ -24,6 +26,8 @@ const scanMenu = document.getElementById('scanmenu');
 const oddItems = document.getElementById('odd-items');
 const oddOnly = document.getElementById('odd-only');
 const autoScan = document.getElementById('autoscan');
+const cloudScan = document.getElementById('cloudscan');
+const inCloud = () => !!SCAN_CLOUD && cloudScan.checked;
 
 // ---- storage: per camera, the previous scan and views marked usual; the latest results ----
 
@@ -327,7 +331,7 @@ async function runScan(quiet) {
   const list = cams.filter((c) => shows(c, false));
   // an empty scan would replace the saved results with nothing
   if (!list.length) return notify('No cameras on screen to scan');
-  const results = new Map();
+  let results = new Map();
   let done = 0, offline = 0, unclear = 0;
   const when = new Date();
   scanState.total = list.length;
@@ -337,6 +341,18 @@ async function runScan(quiet) {
     renderScanMenu();
   };
   show();
+  if (inCloud()) {
+    try {
+      const r = await scanRemote(list, ctl.signal, (n) => { done = n; show(); });
+      if (r) ({ results, offline, unclear } = r);
+    } catch (e) {
+      if (!ctl.signal.aborted) {
+        ctl.abort();
+        ctl.failed = true;
+      }
+    }
+    return finishScan(ctl, list, when, results, offline, unclear);
+  }
   if (!(await loadRefs())) notify('refs.js is missing, so only changes since the last scan count');
 
   const hosts = {};
@@ -362,11 +378,15 @@ async function runScan(quiet) {
     }
   };
   await Promise.all(Object.values(hosts).flatMap((q) => Array.from({ length: SCAN_PER_HOST }, () => worker(q))));
+  finishScan(ctl, list, when, results, offline, unclear);
+}
+
+function finishScan(ctl, list, when, results, offline, unclear) {
   scanState.running = null;
   scanState.lastEnd = Date.now();
   if (ctl.signal.aborted) {
     for (const r of results.values()) r.thumb?.close();
-    notify('Scan stopped');
+    notify(ctl.failed ? 'Cloud scan unavailable' : 'Scan stopped');
     paintScanBtn();
     return;
   }
@@ -380,6 +400,48 @@ async function runScan(quiet) {
   showResults();
   saveScan();
   if (!ctl.quiet && scanState.results.size && oddPanel.hidden) togglePop(oddPanel, scanBtn, renderOdd);
+}
+
+// ---- cloud scan: the server samples and judges; flags come back with their views ----
+
+async function scanRemote(list, signal, progress) {
+  const call = async (path, body) => {
+    const r = await fetch(SCAN_CLOUD + path, body
+      ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal }
+      : { cache: 'no-store', signal });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  };
+  const byId = new Map(list.map((c) => [c.id, c]));
+  const { job } = await call('/scan', { ids: list.map((c) => c.id) });
+  let s;
+  for (;;) {
+    s = await call('/scan/' + job);
+    progress(s.done);
+    if (s.finished) break;
+    await new Promise((res) => setTimeout(res, 1000));
+    if (signal.aborted) return null;
+  }
+  const results = new Map();
+  for (const r of s.results) {
+    const c = byId.get(r.id);
+    if (!c) continue;
+    const gray = Uint8Array.from(atob(r.gray), (ch) => ch.charCodeAt(0));
+    // views this browser marked usual are not on the server
+    const cur = describe(gray);
+    let home = r.home, usual = false;
+    for (const u of (await scanDb.get('usual', c.id)) || []) {
+      if (!r.light.includes(u.regime)) continue;
+      const sim = similarity(cur, describe(u.gray));
+      if (sim >= SCAN_T) usual = true;
+      home = Math.max(home ?? -1, sim);
+    }
+    if (usual) continue;
+    const jpeg = r.jpeg ? new Blob([Uint8Array.from(atob(r.jpeg), (ch) => ch.charCodeAt(0))], { type: 'image/jpeg' }) : null;
+    const thumb = jpeg && await createImageBitmap(jpeg).catch(() => null);
+    results.set(c, { home, moved: r.moved, light: r.light, gray, reason: r.reason, jpeg, thumb });
+  }
+  return { results, offline: s.offline, unclear: s.unclear };
 }
 
 function showResults() {
@@ -532,7 +594,9 @@ function renderScanMenu() {
       stat('Offline', scanState.offline) + stat('Too dark', scanState.unclear)
     : '';
   const n = cams.filter((c) => shows(c, false)).length;
-  document.getElementById('scan-scope').textContent = running ? '' : `Checks the ${n} cameras on screen, about ${Math.round(n * 0.3)} MB.`;
+  document.getElementById('scan-scope').textContent = running ? '' : inCloud()
+    ? `Checks the ${n} cameras on screen in the cloud.`
+    : `Checks the ${n} cameras on screen, about ${Math.round(n * 0.3)} MB.`;
   const go = document.getElementById('scan-go');
   go.textContent = running ? 'Stop' : at ? 'Scan again' : 'Start scan';
   const view = document.getElementById('scan-view');
@@ -565,6 +629,17 @@ restoreScan().finally(() => { restored = true; });
 
 autoScan.checked = store.get('autoscan', false);
 autoScan.onchange = () => store.set('autoscan', autoScan.checked);
+cloudScan.closest('.set').hidden = !SCAN_CLOUD;
+cloudScan.checked = store.get('cloudscan', false);
+const paintScanCost = () => {
+  autoScan.closest('.set').querySelector('small').textContent = inCloud() ? 'A few MB per scan.' : 'About 150 MB per scan.';
+};
+cloudScan.onchange = () => {
+  store.set('cloudscan', cloudScan.checked);
+  paintScanCost();
+  renderScanMenu();
+};
+paintScanCost();
 Tick.on(() => {
   if (!oddPanel.hidden) paintAge();
   if (!scanMenu.hidden && !scanState.running) renderScanMenu();

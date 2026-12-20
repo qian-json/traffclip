@@ -232,6 +232,7 @@ _lock = threading.Lock()
 _recent = {}      # id -> (t, outcome); outcome is a result dict, None (usual), "unclear" or "offline"
 _last = {}        # id -> (t, light, gray), the sample before the current one
 _inflight = {}    # id -> threading.Event
+_timing = {"cameras": 0, "download": 0.0, "decode": 0.0, "judge": 0.0}  # seconds, summed; shown on /health
 
 
 def judge(c, gray, data, when):
@@ -268,11 +269,22 @@ def sample(cam_id):
                 break
         ev.wait(90)
     when = datetime.datetime.now(datetime.timezone.utc)
+    t0 = time.time()
+    t1 = t2 = None
     try:
         data = newest_segment(CAMS[cam_id]["url"])
-        outcome = judge(CAMS[cam_id], keyframe_median(data), data, when)
+        t1 = time.time()
+        gray = keyframe_median(data)
+        t2 = time.time()
+        outcome = judge(CAMS[cam_id], gray, data, when)
     except Exception:
         outcome = "offline"
+    if t2:
+        with _lock:
+            _timing["cameras"] += 1
+            _timing["download"] += t1 - t0
+            _timing["decode"] += t2 - t1
+            _timing["judge"] += time.time() - t2
     with _lock:
         _recent[cam_id] = (time.time(), outcome)
         _inflight.pop(cam_id, None)
@@ -353,7 +365,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0].rstrip("/")
         if path in ("", "/health"):
-            return self.send(200, {"ok": True, "cameras": len(CAMS), "refs": bool(_refs)})
+            with _lock:
+                n = _timing["cameras"] or 1
+                per = {k: round(v / n, 3) for k, v in _timing.items() if k != "cameras"}
+                body = {"ok": True, "cameras": len(CAMS), "refs": bool(_refs),
+                        "sampled": _timing["cameras"], "seconds_per_camera": per}
+            return self.send(200, body)
         if path.startswith("/scan/"):
             with _lock:
                 job = _jobs.get(path[6:])

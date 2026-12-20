@@ -12,7 +12,8 @@ The math follows scan.js (describe, similarity, structure, regimes); docs.md
 marked usual live in their browser, so the page drops a returned flag that
 matches one of them.
 
-Run: python3 server/scan_server.py  (needs Python 3.10+, numpy, ffmpeg)
+Run: python3 server/scan_server.py  (needs Python 3.10+, numpy, av, pillow:
+pip install -r server/requirements.txt)
 Env: PORT (default 8080).
 
 API:
@@ -24,11 +25,12 @@ API:
 
 import base64
 import datetime
+import http.client
+import io
 import json
 import math
 import os
 import secrets
-import subprocess
 import threading
 import time
 import urllib.parse
@@ -38,7 +40,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+import av  # noqa: E402  (PyAV: ffmpeg's libraries in-process; launching ffmpeg cost 0.7 s a camera on Deployxa)
 import numpy as np  # noqa: E402
+from PIL import Image  # noqa: E402
 
 ROOT = os.environ.get("TRAFFCLIP_ROOT", os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 W, H = 64, 48
@@ -47,7 +51,7 @@ T = 0.25            # similarity below this means a different view
 MOVED = 0.2         # below this against the previous sample, a fresh change
 STRUCTURE = 0.1     # less edge structure than this can't be judged
 PER_HOST = 4        # requests at a time per stream server, as in the page
-DECODERS = 2        # ffmpeg processes at a time; the free plan has 512 MB and a shared CPU
+DECODERS = 2        # decodes at a time; the free plan has 512 MB and half a CPU
 FRESH = 120         # a camera sampled this recently (s) is not downloaded again
 LAST_KEEP = 3 * 3600
 JOB_KEEP = 15 * 60
@@ -180,10 +184,33 @@ def regimes(c, when):
 
 # ---- one camera ---------------------------------------------------------------------
 
+_conns = threading.local()  # per thread, one kept-alive connection per stream server
+
+
 def get(url, timeout=15):
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read()
+    # a fresh TLS handshake per request was most of a 4 s camera on Deployxa
+    u = urllib.parse.urlsplit(url)
+    pool = _conns.__dict__.setdefault("pool", {})
+    path = (u.path or "/") + ("?" + u.query if u.query else "")
+    for attempt in (0, 1):
+        conn = pool.get(u.netloc)
+        if conn is None:
+            cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+            conn = pool[u.netloc] = cls(u.netloc, timeout=timeout)
+        try:
+            conn.timeout = timeout
+            conn.request("GET", path, headers={"User-Agent": UA})
+            r = conn.getresponse()
+            body = r.read()
+        except (OSError, http.client.HTTPException):
+            conn.close()
+            pool.pop(u.netloc, None)
+            if attempt:
+                raise
+            continue
+        if r.status != 200:
+            raise RuntimeError(f"HTTP {r.status}")
+        return body
 
 
 def newest_segment(url):
@@ -204,31 +231,38 @@ def newest_segment(url):
 _decoders = threading.Semaphore(DECODERS)
 
 
-def ffmpeg(data, vf, fmt, extra=()):
-    with _decoders:
-        # one thread: by default ffmpeg starts one per host core, and on a half-CPU
-        # container that thrashes against the quota (30x slower, measured 2026-12-20)
-        r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-threads", "1", "-skip_frame", "nokey", "-i", "pipe:0",
-                            "-vf", vf, "-filter_threads", "1", "-vsync", "vfr", *extra, "-threads", "1", "-f", fmt, "pipe:1"],
-                           input=data, capture_output=True, timeout=60)
-    return r.stdout
+def keyframes(data):
+    """Decode a segment's keyframes. Returns (64x48 grays, first frame, pixel aspect)."""
+    grays, first = [], None
+    with _decoders, av.open(io.BytesIO(data), format="mpegts") as box:
+        st = box.streams.video[0]
+        st.codec_context.skip_frame = "NONKEY"
+        st.codec_context.thread_type = "NONE"  # one thread; the container has half a CPU
+        for f in box.decode(st):
+            if first is None:
+                first = f
+            g = f.reformat(width=W, height=H, format="gray", interpolation="AREA").to_ndarray()
+            grays.append(np.ascontiguousarray(g[:H, :W]).reshape(-1))
+        sar = st.codec_context.sample_aspect_ratio
+    return grays, first, float(sar) if sar else 1.0
 
 
-def keyframe_median(data):
-    raw = ffmpeg(data, f"scale={W}:{H}:flags=area,format=gray", "rawvideo")
-    n = len(raw) // (W * H)
-    if not n:
+def keyframe_median(grays):
+    if not grays:
         raise RuntimeError("decode failed")
-    frames = np.frombuffer(raw[:n * W * H], np.uint8).reshape(n, W * H)
     # the page takes the upper middle value; np.median would average two
-    return np.sort(frames, axis=0)[n >> 1].copy()
+    return np.sort(np.stack(grays), axis=0)[len(grays) >> 1].copy()
 
 
-def thumbnail(data):
+def thumbnail(frame, sar):
     # same shape as the page's thumbnails: 192 px wide, the stream's pixel aspect applied
-    jpg = ffmpeg(data, "scale=trunc(iw*sar/2)*2:ih,setsar=1,scale=192:-2", "image2pipe",
-                 ("-frames:v", "1", "-c:v", "mjpeg", "-q:v", "5"))
-    return base64.b64encode(jpg).decode() if jpg else None
+    if frame is None:
+        return None
+    h = max(2, round(192 * frame.height / (frame.width * sar) / 2) * 2)
+    rgb = frame.reformat(width=192, height=h, format="rgb24", interpolation="AREA").to_ndarray()
+    buf = io.BytesIO()
+    Image.fromarray(np.ascontiguousarray(rgb[:h, :192])).save(buf, "JPEG", quality=80)
+    return base64.b64encode(buf.getvalue()).decode()
 
 
 # ---- shared memory: recent samples and the previous sample per camera -------------------
@@ -240,7 +274,7 @@ _inflight = {}    # id -> threading.Event
 _timing = {"cameras": 0, "download": 0.0, "decode": 0.0, "judge": 0.0}  # seconds, summed; shown on /health
 
 
-def judge(c, gray, data, when):
+def judge(c, gray, thumb, when):
     if structure(gray) < STRUCTURE:
         return "unclear"
     cur = describe(gray)
@@ -257,7 +291,7 @@ def judge(c, gray, data, when):
         return None
     moved = prev is not None and prev < MOVED
     return {"id": c["id"], "home": home, "moved": moved, "light": light,
-            "gray": base64.b64encode(gray.tobytes()).decode(), "jpeg": thumbnail(data),
+            "gray": base64.b64encode(gray.tobytes()).decode(), "jpeg": thumb(),
             "reason": "moved since last scan" if moved else "off its usual view"}
 
 
@@ -279,9 +313,10 @@ def sample(cam_id):
     try:
         data = newest_segment(CAMS[cam_id]["url"])
         t1 = time.time()
-        gray = keyframe_median(data)
+        grays, first, sar = keyframes(data)
+        gray = keyframe_median(grays)
         t2 = time.time()
-        outcome = judge(CAMS[cam_id], gray, data, when)
+        outcome = judge(CAMS[cam_id], gray, lambda: thumbnail(first, sar), when)
     except Exception:
         outcome = "offline"
     if t2:
@@ -386,13 +421,10 @@ class Handler(BaseHTTPRequestHandler):
                    "jobs_running": sum(not j["finished"] for j in list(_jobs.values()))}
             if "full" in self.path:
                 t = time.time()
-                subprocess.run(["ffmpeg", "-version"], capture_output=True)
-                out["ffmpeg_start_seconds"] = round(time.time() - t, 3)
-                t = time.time()
                 data = newest_segment(CAMS["br-cam-001"]["url"])
                 out["download_seconds"] = round(time.time() - t, 3)
                 t = time.time()
-                keyframe_median(data)
+                keyframe_median(keyframes(data)[0])
                 out["decode_seconds"] = round(time.time() - t, 3)
                 out["segment_kb"] = len(data) // 1024
             return self.send(200, out)

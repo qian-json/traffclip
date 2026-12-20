@@ -16,7 +16,7 @@ const SCAN_PER_HOST = 4;
 const SCAN_EVERY = 10 * 60e3;
 const SCAN_KEEP = 3 * 3600e3; // a page load restores saved results younger than this
 // The cloud scan server (server/scan_server.py). Empty hides the setting.
-const SCAN_CLOUD = '';
+const SCAN_CLOUD = 'https://traffclip-scan.deployxa.online';
 const scanState = { running: null, results: new Map(), at: null, scanned: 0, offline: 0, unclear: 0, lastEnd: 0, done: 0, total: 0 };
 
 const scanBtn = document.getElementById('scan-btn');

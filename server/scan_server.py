@@ -36,7 +36,9 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import numpy as np
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+import numpy as np  # noqa: E402
 
 ROOT = os.environ.get("TRAFFCLIP_ROOT", os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 W, H = 64, 48
@@ -203,8 +205,10 @@ _decoders = threading.Semaphore(DECODERS)
 
 def ffmpeg(data, vf, fmt, extra=()):
     with _decoders:
-        r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-skip_frame", "nokey", "-i", "pipe:0",
-                            "-vf", vf, "-vsync", "vfr", *extra, "-f", fmt, "pipe:1"],
+        # one thread: by default ffmpeg starts one per host core, and on a half-CPU
+        # container that thrashes against the quota (30x slower, measured 2026-12-20)
+        r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-threads", "1", "-skip_frame", "nokey", "-i", "pipe:0",
+                            "-vf", vf, "-filter_threads", "1", "-vsync", "vfr", *extra, "-threads", "1", "-f", fmt, "pipe:1"],
                            input=data, capture_output=True, timeout=60)
     return r.stdout
 

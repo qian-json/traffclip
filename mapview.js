@@ -13,14 +13,14 @@ const MIN_W = 4;
 let view = BM.view.slice();
 
 svg.innerHTML = `<path class="m-state" d="${BM.state}"/><path class="m-parish" d="${BM.parishes}"/>` +
-  `<path class="m-hwy" d="${BM.highways}"/><path class="m-int" d="${BM.interstates}"/><g class="m-labels"></g><g class="m-dots"></g>`;
+  `<path class="m-hwy" d="${BM.highways}"/><path class="m-int" d="${BM.interstates}"/><g class="m-dots"></g><g class="m-labels"></g>`;
 
 const byRegion = {};
 for (const c of placed) (byRegion[c.region] ??= []).push(project(c));
 svg.querySelector('.m-labels').innerHTML = Object.entries(byRegion).map(([name, pts]) => {
   const x = pts.reduce((s, p) => s + p[0], 0) / pts.length;
   const y = Math.min(...pts.map((p) => p[1])) - 2;
-  return `<g transform="translate(${x.toFixed(1)} ${y.toFixed(1)})"><text>${esc(name)}</text></g>`;
+  return `<g transform="translate(${x.toFixed(1)} ${y.toFixed(1)})"><text y="-9">${esc(name)}</text></g>`;
 }).join('');
 
 const star = ICON.star.match(/d="([^"]+)"/)[1];

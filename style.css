@@ -115,6 +115,7 @@ header > button.on, #scan-btn.on { background: var(--raise); }
 .ddbtn i { display: flex; color: var(--dim); }
 .ddbtn svg { width: 14px; height: 14px; }
 .ddbtn.on { background: var(--panel); border-color: #555; }
+.ddbtn.picked { border-color: #555; }
 
 .ddlist {
   position: absolute;
@@ -251,9 +252,11 @@ main { padding: 18px 20px 64px; }
 
 #grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 20px 14px; }
 
-#grid-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 12px; }
-#grid-head h2 { margin: 0; font-size: 13px; font-weight: 600; }
+#grid-head { display: flex; align-items: center; gap: 8px; min-height: 26px; margin-bottom: 10px; }
+#grid-head h2 { min-width: 0; margin: 0; overflow: hidden; font-size: 13px; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
 #grid-head .n { color: var(--dim); font: 12px var(--mono); }
+#clear-filters { margin-left: 6px; color: var(--dim); }
+#clear-filters:hover { color: var(--text); }
 #livepanel { width: min(440px, calc(100vw - 32px)); }
 #live-items p { padding: 2px 0 4px; }
 .lrow { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--soft); }
@@ -485,7 +488,9 @@ body.mapped { overflow: hidden; }
 .m-parish { fill: none; stroke: #1E1E1E; stroke-width: .8; vector-effect: non-scaling-stroke; }
 .m-hwy { fill: none; stroke: #2A2A2A; vector-effect: non-scaling-stroke; }
 .m-int { fill: none; stroke: #3E3E3E; stroke-width: 1.8; vector-effect: non-scaling-stroke; }
-.m-labels text { font: 600 12px var(--font); fill: #6E6B67; text-anchor: middle; transform: scale(var(--u)); pointer-events: none; }
+/* labels sit above the dots; the halo keeps them readable where dots crowd a city */
+.m-labels { pointer-events: none; }
+.m-labels text { font: 600 12px var(--font); fill: #8A8782; stroke: var(--bg); stroke-width: 3px; stroke-linejoin: round; paint-order: stroke; text-anchor: middle; transform: scale(var(--u)); }
 
 .m-shape { transform: scale(var(--u)); }
 .m-dot { cursor: pointer; }
@@ -573,3 +578,27 @@ body.mapped { overflow: hidden; }
 .win-view canvas, .win.live .win-view img { display: none; }
 .win.live .win-view canvas { display: block; }
 .win.loading .spin { display: block; }
+
+/* ---- narrow screens ------------------------------------------------------------- */
+
+/* three fixed rows: name and search; filters and view; scan, live, clips.
+   The header's ::before and ::after are full-width breaks between the rows. */
+@media (max-width: 760px) {
+  header { gap: 3px 6px; padding: 8px 12px; }
+  header::before, header::after { content: ''; flex-basis: 100%; }
+  header::before { order: 1; }
+  header > :is(.dd, #favs-btn, .seg) { order: 2; }
+  #tutorial-btn, #settings-btn { order: 2; }
+  header::after { order: 3; }
+  header > .dd:has(#scan-btn), #live-btn, #qlist { order: 4; flex: 1 1 0; min-width: 0; }
+  .mark { margin-right: 6px; }
+  .search { flex: 1 1 0; width: auto; }
+  .gap { display: none; }
+  header > .dd:has(#region) { flex: 1 1 0; min-width: 0; }
+  .ddbtn { flex: 1; min-width: 0; }
+  #scan-btn { flex: 1; min-width: 0; }
+  .menu { right: auto; left: 0; }
+  .pop { right: 12px; }
+  main { padding: 14px 12px 48px; }
+  #grid { grid-template-columns: 1fr; }
+}

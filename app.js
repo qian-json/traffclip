@@ -79,6 +79,8 @@ for (const el of grid.children) {
 }
 
 const head = document.getElementById('grid-head');
+const clearBtn = document.getElementById('clear-filters');
+clearBtn.onclick = () => clearFilters();
 const liveBtn = document.getElementById('live-btn');
 const livePanel = document.getElementById('livepanel');
 const liveItems = document.getElementById('live-items');
@@ -413,6 +415,7 @@ const qPanel = document.getElementById('qpanel');
 const qItems = document.getElementById('qitems');
 const qAll = document.getElementById('qall');
 const qClear = document.getElementById('qclear');
+const qFoot = document.getElementById('qfoot');
 const autoRemove = document.getElementById('autoremove');
 
 autoRemove.checked = store.get('autoremove', true);
@@ -462,7 +465,7 @@ function renderList() {
       <button class="ic" data-del="${i}" title="Remove" aria-label="Remove">${ICON.x}</button>
     </div>`;
   }).join('') : '<p>No clips yet.</p>';
-  qAll.disabled = qClear.disabled = !entries.length;
+  qFoot.hidden = !entries.length;
 }
 
 qItems.addEventListener('click', (e) => {
@@ -511,6 +514,7 @@ regionList.innerHTML = ['', ...new Set(cams.map((c) => c.region).sort())].map((r
 function setRegion(v) {
   region.value = v;
   region.firstElementChild.textContent = v || 'All regions';
+  region.classList.toggle('picked', !!v);
   for (const o of regionList.children) o.setAttribute('aria-selected', o.dataset.v === v);
 }
 setRegion('');
@@ -589,8 +593,13 @@ function updateFavs() {
 function updateHeads() {
   const shown = cams.filter((c) => !c.el.hidden).length;
   const live = cams.filter((c) => c.live).length;
-  head.querySelector('h2').textContent = !shown ? 'No cameras match' : state.favOnly ? 'Favorites' : 'All cameras';
+  const q = search.value.trim();
+  const what = state.oddOnly ? 'Unusual cameras' : state.favOnly ? 'Favorites' : '';
+  const where = region.value;
+  const title = what && where ? `${what} in ${where}` : what || where || 'All cameras';
+  head.querySelector('h2').textContent = !shown ? 'No cameras match' : q ? `${title} matching “${q}”` : title;
   head.querySelector('.n').textContent = shown || '';
+  clearBtn.hidden = !(q || where || state.favOnly || state.oddOnly);
   const badge = liveBtn.querySelector('.badge');
   badge.textContent = live;
   badge.hidden = !live;
@@ -603,7 +612,7 @@ let liveFrame = 0;
 function renderLive() {
   if (livePanel.hidden) return;
   const on = cams.filter((c) => c.live);
-  document.getElementById('live-stop').disabled = !on.length;
+  document.getElementById('live-stop').hidden = !on.length;
   if (!on.length) {
     liveItems.innerHTML = '<p>Nothing is playing.</p>';
     return;

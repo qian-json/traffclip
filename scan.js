@@ -17,7 +17,7 @@ const SCAN_PER_HOST = 4;
 const SCAN_EVERY = 10 * 60e3;
 const SCAN_KEEP = 3 * 3600e3; // a page load restores saved results younger than this
 // The cloud scan server (server/scan_server.py). Empty hides the setting.
-const SCAN_CLOUD = 'https://traffclip-scan.deployxa.online';
+const SCAN_CLOUD = 'https://traffclip-cloud.deployxa.online';
 // Operators cycle cameras through presets and leave them parked, so a view seen
 // over LEARN_SPAN (in one stretch or on two visits) becomes usual. Incidents are
 // shorter: a view the camera shows only briefly stays unusual.

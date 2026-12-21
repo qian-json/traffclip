@@ -16,7 +16,7 @@ Open `index.html` in Chrome. No server, no install, no dependencies.
 - **Grid / Map**: switches between the camera grid and a map of Louisiana. Click a dot to open that camera.
 - **Scan**: opens a small menu to start a scan, watch its progress, and see the last scan's numbers. A scan checks the cameras on screen and lists the ones turned away from their usual view. Operators turn cameras toward crashes and work zones. Expect some false alarms, mostly at night. Results show when the scan ran and stay through a reload for 3 hours.
 - **?**: help, in seven steps.
-- **Settings**: clip length, merge overlapping clips, one camera at a time, remove clips after saving, scan every 10 minutes, and keys (including one for every playing camera).
+- **Settings**: clip length, merge overlapping clips, one camera at a time, remove clips after saving, scan every 10 minutes, scan in the cloud, and keys (including one for every playing camera).
 
 Files save as `.mp4`.
 
@@ -33,3 +33,15 @@ Camera names come from `tools/names.json` first, then the state's open-data list
 `python3 tools/basemap.py` rebuilds the map outlines in `basemap.js` from US Census files.
 
 `python3 tools/refresh.py --refs day` (run in daylight) and `--refs night` (after dark) save each camera's usual view for the scan. Run them when nothing unusual is happening.
+
+## Cloud scan server
+
+A local scan downloads about 150 MB. With "Scan in the cloud" on, a server does the downloading and sends back only the unusual cameras. The server is optional; the page works without it.
+
+```
+pip install -r server/requirements.txt
+python3 server/scan_server.py        # listens on $PORT (8080)
+```
+
+Or deploy the `Dockerfile`. The page uses the server named in `SCAN_CLOUD` at the top of `scan.js`.
+

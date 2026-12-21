@@ -1,15 +1,16 @@
 'use strict';
 // Anomaly scan. Operators aim and zoom cameras at crashes, chases, and work
-// zones, so a camera that is not showing its usual view is worth a look. For
-// each camera: take the keyframes of the current segment, median them into a
-// 64x48 grayscale image (passing headlights drop out), and compare edge
-// directions with the camera's usual view for the current light (refs.js,
-// day or night by sun elevation) and with the previous scan. docs.md has the
-// measurements behind the constants.
+// zones, so a camera that is not showing one of its usual views is worth a
+// look. For each camera: take the keyframes of the current segment, median
+// them into a 64x48 grayscale image (passing headlights drop out), and compare
+// edge directions with the camera's usual views for the current light (refs.js,
+// day or night by sun elevation, plus views it learns from earlier scans) and
+// with the previous scan. docs.md has the measurements behind the constants.
 
 const SCAN_W = 64, SCAN_H = 48;
 const SCAN_TOP = 11;          // rows holding the burned-in caption and clock
-const SCAN_T = 0.25;          // similarity below this means a different view
+// similarity below this means a different view; night frames vary more (glare, rain)
+const SCAN_T = { day: 0.35, night: 0.25 };
 const SCAN_MOVED = 0.2;       // below this against the previous scan, call it a fresh change
 const SCAN_STRUCTURE = 0.1;   // less edge structure than this (dark, glare, rain) can't be judged
 const SCAN_PER_HOST = 4;
@@ -17,6 +18,11 @@ const SCAN_EVERY = 10 * 60e3;
 const SCAN_KEEP = 3 * 3600e3; // a page load restores saved results younger than this
 // The cloud scan server (server/scan_server.py). Empty hides the setting.
 const SCAN_CLOUD = 'https://traffclip-scan.deployxa.online';
+// Operators cycle cameras through presets and leave them parked, so a view seen
+// over LEARN_SPAN (in one stretch or on two visits) becomes usual. Incidents are
+// shorter: a view the camera shows only briefly stays unusual.
+const LEARN_SPAN = 3 * 3600e3;
+const VIEWS_KEEP = 8;         // views remembered per camera
 const scanState = { running: null, results: new Map(), at: null, scanned: 0, offline: 0, unclear: 0, lastEnd: 0, done: 0, total: 0 };
 
 const scanBtn = document.getElementById('scan-btn');
@@ -34,9 +40,9 @@ const inCloud = () => !!SCAN_CLOUD && cloudScan.checked;
 const scanDb = (() => {
   let db = null;
   const open = () => db || (db = new Promise((res, rej) => {
-    const r = indexedDB.open('traffclip', 2);
+    const r = indexedDB.open('traffclip', 3);
     r.onupgradeneeded = () => {
-      for (const name of ['last', 'usual', 'scan']) {
+      for (const name of ['last', 'usual', 'scan', 'views']) {
         if (!r.result.objectStoreNames.contains(name)) r.result.createObjectStore(name);
       }
     };
@@ -81,12 +87,16 @@ function loadRefs() {
   }));
 }
 
+// each entry holds one or more views back to back
 const refCache = new Map();
-function refFor(regime, id) {
+function refsFor(regime, id) {
   const key = regime + ' ' + id;
   if (!refCache.has(key)) {
     const b64 = window.REFS?.[regime]?.[id];
-    refCache.set(key, b64 ? describe(Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0))) : null);
+    const px = b64 ? Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0)) : new Uint8Array(0);
+    const views = [];
+    for (let o = 0; o + SCAN_W * SCAN_H <= px.length; o += SCAN_W * SCAN_H) views.push(describe(px.subarray(o, o + SCAN_W * SCAN_H)));
+    refCache.set(key, views);
   }
   return refCache.get(key);
 }
@@ -297,24 +307,60 @@ async function sampleCamera(c, signal) {
   return { gray: median(grays), thumb: await thumb };
 }
 
+const learned = (v) => v.last - v.first >= LEARN_SPAN;
+
 async function judge(c, gray, when, signal) {
   if (structure(gray) < SCAN_STRUCTURE) return { unclear: true };
   const cur = describe(gray);
   const light = regimes(c, when);
-  const usual = light.map((r) => refFor(r, c.id)).filter(Boolean);
-  for (const u of (await scanDb.get('usual', c.id)) || []) {
-    if (light.includes(u.regime)) usual.push(describe(u.gray));
-  }
-  const last = await scanDb.get('last', c.id);
-  if (!signal?.aborted) await scanDb.put('last', c.id, { t: when.getTime(), light, gray });
+  const t = Math.min(...light.map((r) => SCAN_T[r]));
+  const now = when.getTime();
+  const fits = (v) => v.light.some((r) => light.includes(r));
 
-  const home = usual.length ? Math.max(...usual.map((u) => similarity(cur, u))) : null;
-  const recent = last && when - last.t < 3 * 3600e3 && last.light.some((r) => light.includes(r));
+  const usual = light.flatMap((r) => refsFor(r, c.id)).map((u) => similarity(cur, u));
+  for (const u of (await scanDb.get('usual', c.id)) || []) {
+    if (light.includes(u.regime)) usual.push(similarity(cur, describe(u.gray)));
+  }
+
+  // remember this view: match it to a view seen before or start a new one
+  const hist = (await scanDb.get('views', c.id)) || { views: [], next: 0 };
+  let seen = null, best = t;
+  for (const v of hist.views) {
+    if (!fits(v)) continue;
+    const s = similarity(cur, describe(v.gray));
+    if (s >= best) [seen, best] = [v, s];
+  }
+  if (seen) {
+    Object.assign(seen, { gray, last: now });
+  } else {
+    seen = { id: hist.next++, gray, light, first: now, last: now };
+    hist.views.push(seen);
+    hist.views.sort((a, b) => b.last - a.last).splice(VIEWS_KEEP);
+  }
+  for (const v of hist.views) {
+    if (v !== seen && fits(v) && learned(v)) usual.push(similarity(cur, describe(v.gray)));
+  }
+
+  const last = await scanDb.get('last', c.id);
+  const home = usual.length ? Math.max(...usual) : null;
+  const recent = last && now - last.t < 3 * 3600e3 && last.light.some((r) => light.includes(r));
   const prev = recent ? similarity(cur, describe(last.gray)) : null;
-  const off = home !== null ? home < SCAN_T : prev !== null && prev < SCAN_T;
+  let off = learned(seen) ? false : home !== null ? home < t : prev !== null && prev < t;
+  // light and weather change a view slowly; a camera that has not moved since it
+  // last looked usual is still on that view
+  if (off && prev !== null && prev >= t && last.usual) off = false;
+  if (!signal?.aborted) {
+    await scanDb.put('last', c.id, { t: now, light, gray, usual: !off });
+    await scanDb.put('views', c.id, hist);
+  }
   if (!off) return null;
   const moved = prev !== null && prev < SCAN_MOVED;
-  return { home, moved, light, gray, reason: moved ? 'moved since last scan' : 'off its usual view' };
+  return { home, moved, since: seen.first, light, gray, reason: moved ? 'moved since last scan' : 'off its usual view' };
+}
+
+// fresh moves first, then the newest views, then the least similar
+function rank(a, b) {
+  return (b.moved - a.moved) || ((b.since ?? 0) - (a.since ?? 0)) || ((a.home ?? 0) - (b.home ?? 0));
 }
 
 // ---- running a scan --------------------------------------------------------------
@@ -391,7 +437,7 @@ function finishScan(ctl, list, when, results, offline, unclear) {
     return;
   }
   for (const r of scanState.results.values()) r.thumb?.close();
-  scanState.results = new Map([...results].sort(([, a], [, b]) => (a.home ?? 0) - (b.home ?? 0)));
+  scanState.results = new Map([...results].sort(([, a], [, b]) => rank(a, b)));
   scanState.at = when;
   scanState.scanned = list.length - offline;
   scanState.offline = offline;
@@ -402,7 +448,7 @@ function finishScan(ctl, list, when, results, offline, unclear) {
   if (!ctl.quiet && scanState.results.size && oddPanel.hidden) togglePop(oddPanel, scanBtn, renderOdd);
 }
 
-// ---- cloud scan: the server samples and judges; flags come back with their views ----
+// ---- cloud scan: the server samples every camera; this browser judges the views ----
 
 async function scanRemote(list, signal, progress) {
   const call = async (path, body) => {
@@ -412,6 +458,7 @@ async function scanRemote(list, signal, progress) {
     if (!r.ok) throw new Error('HTTP ' + r.status);
     return r.json();
   };
+  await loadRefs();
   const byId = new Map(list.map((c) => [c.id, c]));
   const { job } = await call('/scan', { ids: list.map((c) => c.id) });
   let s;
@@ -423,23 +470,36 @@ async function scanRemote(list, signal, progress) {
     if (signal.aborted) return null;
   }
   const results = new Map();
+  const shot = async (r) => {
+    const jpeg = r?.jpeg ? new Blob([Uint8Array.from(atob(r.jpeg), (ch) => ch.charCodeAt(0))], { type: 'image/jpeg' }) : null;
+    return { jpeg, thumb: jpeg && await createImageBitmap(jpeg).catch(() => null) };
+  };
+  const flagged = new Map(s.results.map((r) => [r.id, r]));
+  const when = new Date(s.at * 1000);
+  // judge every view again here, so this browser's learned and marked-usual views count
+  for (const [id, b64] of Object.entries(s.views || {})) {
+    const c = byId.get(id);
+    if (!c || signal.aborted) continue;
+    const gray = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+    const r = await judge(c, gray, when, signal);
+    if (r && !r.unclear) results.set(c, { ...r, ...(await shot(flagged.get(id))) });
+  }
+  if (s.views) return { results, offline: s.offline, unclear: s.unclear };
+  // an older server sends only its flags: drop those matching a view marked usual
   for (const r of s.results) {
     const c = byId.get(r.id);
     if (!c) continue;
     const gray = Uint8Array.from(atob(r.gray), (ch) => ch.charCodeAt(0));
-    // views this browser marked usual are not on the server
     const cur = describe(gray);
+    const t = Math.min(...r.light.map((l) => SCAN_T[l]));
     let home = r.home, usual = false;
     for (const u of (await scanDb.get('usual', c.id)) || []) {
       if (!r.light.includes(u.regime)) continue;
       const sim = similarity(cur, describe(u.gray));
-      if (sim >= SCAN_T) usual = true;
+      if (sim >= t) usual = true;
       home = Math.max(home ?? -1, sim);
     }
-    if (usual) continue;
-    const jpeg = r.jpeg ? new Blob([Uint8Array.from(atob(r.jpeg), (ch) => ch.charCodeAt(0))], { type: 'image/jpeg' }) : null;
-    const thumb = jpeg && await createImageBitmap(jpeg).catch(() => null);
-    results.set(c, { home, moved: r.moved, light: r.light, gray, reason: r.reason, jpeg, thumb });
+    if (!usual) results.set(c, { home, moved: r.moved, light: r.light, gray, reason: r.reason, ...(await shot(r)) });
   }
   return { results, offline: s.offline, unclear: s.unclear };
 }
@@ -462,7 +522,7 @@ function saveScan() {
     const rows = [];
     for (const [c, r] of results) {
       r.jpeg ??= await toJpeg(r.thumb);
-      rows.push({ id: c.id, home: r.home, moved: r.moved, light: r.light, gray: r.gray, reason: r.reason, jpeg: r.jpeg });
+      rows.push({ id: c.id, home: r.home, moved: r.moved, since: r.since, light: r.light, gray: r.gray, reason: r.reason, jpeg: r.jpeg });
     }
     await scanDb.put('scan', 'latest', { at: at.getTime(), end: lastEnd, scanned, offline, unclear, results: rows });
   });

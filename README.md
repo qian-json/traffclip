@@ -14,7 +14,7 @@ Open `index.html` in Chrome. No server, no install, no dependencies.
 - **Star** (next to a camera's name): marks a favorite. The star in the header shows only favorites; press it again to get back to the same spot in the full grid.
 - **Live** (top right): lists every playing camera with a live thumbnail. Find, enlarge, pop out, or stop each one, or stop them all.
 - **Grid / Map**: switches between the camera grid and a map of Louisiana. Click a dot to open that camera.
-- **Scan**: opens a small menu to start a scan, watch its progress, and see the last scan's numbers. A scan checks the cameras on screen and lists the ones turned away from their usual view. Operators turn cameras toward crashes and work zones. Expect some false alarms, mostly at night. Results show when the scan ran and stay through a reload for 3 hours.
+- **Scan**: opens a small menu to start a scan, watch its progress, and see the last scan's numbers. A scan checks the cameras on screen and lists the ones turned away from their usual views. Operators turn cameras toward crashes and work zones. Each browser learns every camera's usual views from its own scans: a view a camera keeps for 3 hours stops counting as unusual. Cameras that just moved come first. Expect some false alarms, mostly at night. Results show when the scan ran and stay through a reload for 3 hours.
 - **?**: help, in seven steps.
 - **Settings**: clip length, merge overlapping clips, one camera at a time, remove clips after saving, scan every 10 minutes, scan in the cloud, and keys (including one for every playing camera).
 
@@ -32,7 +32,7 @@ Camera names come from `tools/names.json` first, then the state's open-data list
 
 `python3 tools/basemap.py` rebuilds the map outlines in `basemap.js` from US Census files.
 
-`python3 tools/refresh.py --refs day` (run in daylight) and `--refs night` (after dark) save each camera's usual view for the scan. Run them when nothing unusual is happening.
+`python3 tools/refresh.py --refs day` (run in daylight) and `--refs night` (after dark) save each camera's usual views for the scan. Each run captures every camera three times, 10 minutes apart, and keeps views seen at least twice. It needs numpy.
 
 ## Cloud scan server
 

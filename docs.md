@@ -24,7 +24,7 @@ Handoff document for traffclip. A new maintainer, human or agent, should be able
   - `python3 tools/refresh.py`: find live cameras, name and locate them, grab stills, write `cameras.js` and `images/`. Flags: `--new-only`, `--no-frames`, `--no-scan` (rename and relocate only), `--frames-only`.
   - `python3 tools/refresh.py --refs day` (in daylight) and `--refs night` (after dark): capture each camera's usual view into `refs.js`. `--refs-from-stills` seeds day views from `images/`.
   - `python3 tools/basemap.py`: rebuild `basemap.js` from US Census files.
-- Test: `node tools/test/cdp.mjs tools/test/smoke.mjs` from the repo root (Node 22, Chrome, ffmpeg; hits the live streams). See "Testing".
+- Test: `node tools/test/cdp.mjs tools/test/smoke.mjs` and `node tools/test/cdp.mjs tools/test/scan.mjs` from the repo root (Node 22, Chrome, ffmpeg; hit the live streams). `CHROME=<path>` points the driver at Chrome outside macOS. See "Testing".
 - Entry point for agents: `AGENTS.md` (also loaded through `CLAUDE.md`). It points here.
 
 ## Working with the owner
@@ -94,7 +94,7 @@ The owner's calls, dated, in the owner's words where recorded. Before undoing or
 | `mp4.js` | MP4 writer for MSE fragments, saved files, and the `avcC` record WebCodecs needs. |
 | `cameras.js` | Generated camera list (`id`, `name`, `region`, `url`, `lat`/`lon` where known). Do not edit by hand. |
 | `basemap.js` | Generated map outlines (`window.BASEMAP`). Do not edit by hand. |
-| `refs.js` | Generated usual views for the scan (64×48 grayscale per camera, day and night, base64). Loaded on the first scan. About 4 MB. Do not edit by hand. |
+| `refs.js` | Generated usual views for the scan (up to three 64×48 grayscale views per camera, day and night, base64). Loaded on the first scan. Do not edit by hand. |
 | `images/` | Generated placeholder stills, one per camera id. |
 | `server/scan_server.py` | Cloud scan server: the scan from `scan.js` ported to Python (numpy, PyAV, Pillow), behind a small JSON API. Never loaded by the page. See "Cloud scan". |
 | `server/requirements.txt` | The server's Python packages. |
@@ -105,6 +105,7 @@ The owner's calls, dated, in the owner's words where recorded. Before undoing or
 | `tools/basemap.py` | Rebuilds `basemap.js` from US Census files. |
 | `tools/test/cdp.mjs` | Headless-Chrome driver: launches Chrome on a dedicated port, opens `index.html` from disk, runs a steps module. |
 | `tools/test/smoke.mjs` | End-to-end smoke test: play, key clips, merge, record, window, map, popovers, save, decode. |
+| `tools/test/scan.mjs` | Scan test: two Alexandria scans, learned views, ranking, results across a reload. |
 | `AGENTS.md` | Entry point for agents and new maintainers; `CLAUDE.md` imports it. |
 | `README.md` | User-facing usage. |
 | `docs.md` | This document. |
@@ -121,7 +122,7 @@ The owner's calls, dated, in the owner's words where recorded. Before undoing or
 - Popovers: `POPS` is a list of `[panel, button, render]`. `togglePop` opens one and closes the rest; `closePops` closes all and returns focus to the button. `STICKY` holds the camera panels that outside clicks on cameras do not close. `scan.js` adds the scan menu and results panel to both.
 - `mapview.js`: `project` (equirectangular, same as `basemap.js`), `dots` (camera → SVG group), `paintDots`, `fit`, `zoomAt`, `focusDot` (center and pulse), `setView` (grid/map; persisted).
 - `popout.js`: `popOut(c)` (one window per camera; mirrors the tile's video into a canvas each frame), `closeWin`, `jumpTo(c)` (show the camera in the current view).
-- `scan.js`: constants at the top (thresholds, `SCAN_EVERY`, `SCAN_KEEP`), `scanState`, `scanDb` (IndexedDB), `sampleCamera`, `judge`, `runScan(quiet)`, `showResults`, `saveScan`/`restoreScan`, `renderScanMenu`, `renderOdd`.
+- `scan.js`: constants at the top (thresholds, `SCAN_EVERY`, `SCAN_KEEP`), `scanState`, `scanDb` (IndexedDB), `sampleCamera`, `judge` (also files the view in the camera's history), `learned`, `rank`, `runScan(quiet)`, `showResults`, `saveScan`/`restoreScan`, `renderScanMenu`, `renderOdd`.
 - Rendering pattern: plain DOM. Static markup lives in `index.html`; repeated rows are built with template strings and `esc()` for text. No framework.
 
 ## Camera source
@@ -194,19 +195,29 @@ The owner's calls, dated, in the owner's words where recorded. Before undoing or
 - Signal: operators aim and zoom cameras at incidents, so a camera that is off its usual view is the cue. The scan does not recognize incidents inside a camera's usual view; that needs a vision model a static page cannot carry.
 - Per camera: download the newest segment (about 300 KB), decode its keyframes (2–5) with WebCodecs, take the per-pixel median at 64×48 grayscale (passing headlights drop out), and compare with the usual view.
 - Comparison: edge directions with doubled angles (contrast polarity does not matter), weighted by contrast-normalized strength, ignoring pixels at or above 215 and their 1 px halo, and the top 11 rows (burned-in caption and clock). The best correlation over ±4 px shifts is the similarity.
-- A camera is flagged when its similarity to every usual view for the current light is below 0.25. Usual views: `refs.js` (day or night by sun elevation at the camera; both within ±3° of the horizon) plus views marked usual in the results ("Mark usual"). "Moved since last scan" means similarity below 0.2 to the previous scan of the same light within 3 hours.
+- A camera is flagged when its similarity to every usual view for the current light is below 0.35 by day or 0.25 at night (`SCAN_T`). Usual views: `refs.js` (up to three per camera and light; day or night by sun elevation at the camera; both within ±3° of the horizon, using the lower threshold), views marked usual in the results ("Mark usual"), and views the camera learned. "Moved since last scan" means similarity below 0.2 to the previous scan of the same light within 3 hours.
+- Learned views (added 2026-12-20): operators cycle cameras through presets and leave them parked, so a fixed reference set goes stale within weeks (the 2026-09-29 day stills flagged about 200 of 496 cameras on 2026-12-20). Each judged scan files the camera's view in its history: the best match at the threshold or above among its remembered views (same light; the match's pixels are replaced with the new frame, so slow light changes are followed), or a new view. A view becomes usual once its sightings span 3 hours (`LEARN_SPAN`), in one stretch or on two visits. Up to 8 views per camera (`VIEWS_KEEP`), least recently seen dropped first. Tradeoff: an incident watched for more than 3 hours (a long work zone) stops being flagged.
+- Continuity: a camera whose view matches its previous scan (same threshold, within 3 hours) and whose previous scan was not flagged is not flagged. Light and weather change a view slowly; operators move cameras abruptly.
+- Ranking: cameras that moved since the last scan first, then the newest views (first seen most recently), then the least similar.
 - Frames with little clear structure (under 10% of pixels with an edge above 16 gray levels outside glare) count as "too dark to judge" and are not flagged.
 - A scan covers the cameras the search, region, and favorites filters show. With nothing on screen it does not start (toast "No cameras on screen to scan"), so saved results are never replaced by an empty scan. A stopped scan keeps no results and leaves the previous-scan baseline (`last`) untouched. "Only these" filters the grid and map to flagged cameras but does not narrow the next scan.
-- False alarms: about three in four flags at night are false (glare, rain, dirty lenses, fog). The interface no longer says so; the results list sorts the least similar first, which puts real moves near the top.
+- False alarms: most remaining flags are real but dull moves (a preset nudged a few degrees, a pan to another stretch of road) plus night glare and rain. The interface does not say so; the ranking puts fresh moves on top. Dusk is the weakest time: for about 40 minutes after sunset scenes darken between scans and match neither light's views, until the browser has learned its dusk views (one evening of scans).
+- Limits: only cameras an operator turned are found; an incident inside a camera's usual view is invisible. Edge directions barely change under a zoom centered on the road's vanishing point, so such zooms are the likeliest miss.
 - Interface: the Scan button (binoculars icon, amber when anything is flagged) reads "Scan", "Scanning N%", or "N unusual" and opens the scan menu: last scan time and age, progress bar with "N% · done of total", the last scan's numbers, what a scan covers ("Checks the N cameras on screen, about M MB" at 0.3 MB per camera), Start scan / Stop / Scan again, and "View N unusual". A user-started scan that flags anything opens the results panel when it finishes. Results rows show a thumbnail, "region · reason · N% match", and Open, Window, and Mark usual. Flagged tiles get an amber ring and an UNUSUAL tag (while not playing); map dots an amber ring. "Rescan" in the results opens the menu and starts a scan; during an auto-scan it lets that scan finish and report back.
 - Measurements, 2026-10-03 at night (510 cameras online):
   - Night frames against daytime stills: median similarity 0.20, no better than unrelated cameras (99th percentile 0.22). Comparisons therefore use views captured in the same light.
   - Same camera minutes apart, single keyframe: median 0.61; 12% fall below 0.30. Median of a segment's keyframes: median 0.68; 5.5% below 0.30, 3.3% below 0.25. Masking more glare did not help.
   - Synthetic moves at threshold 0.30: a 25% pan is caught 89% of the time, a 1.6× zoom 97%, a 2.5× zoom 100%.
   - Live scans scored by eye: 7 of 27 flags real at 20:40 (26%); 13 of 51 at 21:00 (25%), including four scenes with emergency lights; 10 of the first 16 rows real.
+- Measurements, 2026-12-20 (496 cameras online; full scans every 6–15 minutes from 13:29 to 15:16 and 17:40 to 19:00 CST, by a Python port of the scan; `refs.js` rebuilt from those scans):
+  - Old reference set: 198–207 of about 490 flagged per day scan (2026-09-29 stills), 201–232 per night scan (2026-10-03 views).
+  - Holdout (references from the first scans, tested on later ones, no learning yet): 4–18 flagged per day scan, 16–23 per night scan in full dark. Full scans in Chrome with the rebuilt `refs.js`: 6 of 495 by day, 11 of 495 at night.
+  - Same camera 6–15 minutes apart, by day: 2.3% below 0.25 and 3.0% below 0.35, most of them real moves. At night 8 minutes apart: 3.5% below 0.25, 10% below 0.35, hence the lower night threshold. Unrelated cameras by day: 7% above 0.25, 1% above 0.32.
+  - Synthetic moves by day (zoom toward a random point on the road, or a pan with a slight zoom), caught at 0.25 / 0.35: 1.5× zoom 59% / 89%; 2× zoom 72% / 95%; 3× zoom 89% / 99%; 30% pan 50% / 86%. A 2× zoom on the frame center: 56% at 0.25, 76% at 0.30.
+  - Real catches seen: zooms onto stopped traffic (laf-cam-005, br-cam-007) and a crash scene with emergency lights (nor-cam-124, 18:36 CST), each ranked as a fresh move. Most other flags were dull re-aims.
 - Cost: a full scan downloads about 150 MB and takes about 80 s (four requests at a time per stream server). Auto-scan (settings, off by default) repeats every 10 minutes.
-- Usual views in `refs.js` come from `refresh.py --refs day|night` (median of one segment's keyframes per camera) and `--refs-from-stills` (day only, one frame). Capture them when nothing unusual is happening; a camera that was off its usual view at capture time is flagged once it returns, until someone presses "Mark usual" on it. As of 2026-10-03 the night views are from 20:25 that evening and the day views are the 2026-09-29 stills.
-- Browser storage: IndexedDB database `traffclip`, version 2, with stores `last` (previous scan per camera), `usual` (views marked usual, up to 6 per camera), and `scan` (the latest results, key `latest`, with JPEG thumbnails). Version 1 lacked `scan`; the upgrade keeps existing data. A tab still on version 1 blocks the upgrade; the scan then runs without storage until reload.
+- Usual views in `refs.js` come from `refresh.py --refs day|night` and `--refs-from-stills` (day only, one frame). `--refs` captures every camera three times 10 minutes apart (`--rounds N` to change; median of one segment's keyframes each) and keeps the views seen at least twice, so a one-off incident view stays out. New views go first and replace stored views they match; up to three per camera and light are kept. `--fresh` drops the stored views for that light first. `--refs` needs numpy (`describe` and `similarity` in `refresh.py` port `scan.js`; keep them in step). Each entry in `refs.js` is the views' pixels back to back in one base64 string.
+- Browser storage: IndexedDB database `traffclip`, version 3, with stores `last` (previous scan per camera, with `usual` false when it was flagged), `usual` (views marked usual, up to 6 per camera), `views` (per camera `{views, next}`: each view `{id, gray, light, first, last}`), and `scan` (the latest results, key `latest`, with JPEG thumbnails). Version 1 lacked `scan`, version 2 lacked `views`; the upgrade keeps existing data. A tab still on an older version blocks the upgrade; the scan then runs without storage until reload.
 - Cache: a completed scan, and each "Mark usual", rewrites `scan`. A page load restores results under 3 hours old (`SCAN_KEEP`), so a reload costs no download (owner confirmed this is enough, 2026-10-07). Auto-scan times its 10 minutes from the restored scan. Older results are ignored and the button reads "Scan". A scan interrupted by a reload saves nothing; the previous results stay.
 
 ### Cloud scan
@@ -258,7 +269,7 @@ These facts were removed from the screen on purpose (hints and disclaimers read 
 - Clip length is how far back a clip reaches.
 - Merge joins clips of one camera from one connection that overlap or touch into one video.
 - Keys: click a key slot in Settings, then press the new key; Esc cancels, Backspace or Delete clears. Keybinds ignore typing in text and number fields.
-- Scans flag many false alarms at night (see "Anomaly scan").
+- Scans still flag dull re-aims and some night glare; dusk is the weakest time (see "Anomaly scan").
 - First visits get no onboarding banner (removed 2026-10-07); Help is the guide.
 
 ## Storage
@@ -283,8 +294,7 @@ These facts were removed from the screen on purpose (hints and disclaimers read 
 
 ## Known issues and open items
 
-- Day usual views are the 2026-09-29 stills (single frames); run `refresh.py --refs day` in daylight for better day scans.
-- Alexandria night views look unreliable: a 2026-10-03 23:47 scan flagged 11 of 17 cameras at 1–11% similarity. Recapture with `--refs night`.
+- `refs.js` views date from 2026-12-20 (day 13:29–15:16 CST, night 18:20–19:00 CST); 22 day and 23 night entries for cameras offline that day are older. Rerun `--refs day` and `--refs night` every month or two; browsers learn in between.
 - After more than three player errors in 60 s, playback stays stopped (the error shows after the region) until the camera is reconnected; fetching and clips continue. Self-healing on a later tick is an open option.
 - Cloud scan: the Deployxa offer ends about 2027-03-20; move the server before then (see "Cloud scan").
 - De-AI audit of 2026-10-07: applied the map labels, hints, onboarding line, panel-title counts, the Live panel title (was "Playing"), empty states, scan disclaimer, tooltip casing, settings hints, large-view Esc hint, keys hint, plain-clip toast, map note, and scan icon. Still awaiting the owner's decision: monospace wordmark; Help's numbered bold-lead steps; "·" separators (14 in the interface); UNUSUAL tag; scan-menu stats grid; the unusual count shown four times; "N% match"; "Camera" legend entry; the clip badge's sway and drift; 3D keycaps; REC tag styling; dark-only theme; Lucide everywhere; white primary buttons. Kept by choice: count badges, the round play button, the floating clip badge.

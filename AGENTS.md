@@ -17,7 +17,7 @@ Start here. This file is the entry point for any agent or new maintainer; `docs.
 ## Run and test
 
 - Run: open `index.html` in desktop Chrome.
-- Smoke test (Node 22, Chrome, ffmpeg; uses the live DOTD streams): `node tools/test/cdp.mjs tools/test/smoke.mjs` from the repo root. New checks: copy `smoke.mjs` and drive the page through the globals listed in docs.md "Code map".
+- Smoke test (Node 22, Chrome, ffmpeg; uses the live DOTD streams): `node tools/test/cdp.mjs tools/test/smoke.mjs` from the repo root; scan changes also `tools/test/scan.mjs`. New checks: copy `smoke.mjs` and drive the page through the globals listed in docs.md "Code map".
 - Data refresh: `python3 tools/refresh.py` (cameras, names, locations, stills), `--refs day|night` (scan views), `python3 tools/basemap.py` (map outlines).
 
 ## Where things are

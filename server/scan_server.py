@@ -4,13 +4,13 @@
 The page posts the ids of the cameras on screen; this downloads each camera's
 newest segment (about 300 KB), takes the median of its keyframes at 64x48
 grayscale, and compares it with the camera's usual view from refs.js and with
-this server's previous sample. Only flagged cameras come back, each with its
-64x48 view and a small JPEG, so the page receives kilobytes instead of 150 MB.
+this server's previous sample. Every judged camera's 64x48 view comes back
+(the page judges them again against its own memory: learned and marked-usual
+views), and flagged cameras also a small JPEG, so the page receives a few MB
+instead of 150 MB.
 
 The math follows scan.js (describe, similarity, structure, regimes); docs.md
-"Anomaly scan" has the measurements behind the constants. Views a person
-marked usual live in their browser, so the page drops a returned flag that
-matches one of them.
+"Anomaly scan" has the measurements behind the constants.
 
 Run: python3 server/scan_server.py  (needs Python 3.10+, numpy, av, pillow:
 pip install -r server/requirements.txt)
@@ -19,7 +19,8 @@ Env: PORT (default 8080).
 API:
   POST /scan {"ids": [...]}   -> {"job": id, "total": n}
   GET  /scan/<job>            -> {"done", "total", "finished", and when finished
-                                  "at", "scanned", "offline", "unclear", "results"}
+                                  "at", "scanned", "offline", "unclear", "results",
+                                  "views": {id: base64 64x48 gray} for every judged camera}
   GET  /health                -> {"ok": true, "cameras": n}
 """
 
@@ -47,7 +48,7 @@ from PIL import Image  # noqa: E402
 ROOT = os.environ.get("TRAFFCLIP_ROOT", os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 W, H = 64, 48
 TOP = 11            # rows holding the burned-in caption and clock
-T = 0.25            # similarity below this means a different view
+T = {"day": 0.35, "night": 0.25}  # similarity below this means a different view (scan.js SCAN_T)
 MOVED = 0.2         # below this against the previous sample, a fresh change
 STRUCTURE = 0.1     # less edge structure than this can't be judged
 PER_HOST = 4        # requests at a time per stream server, as in the page
@@ -146,11 +147,12 @@ def structure(g):
 _ref_cache = {}
 
 
-def ref_for(regime, cam_id):
+def refs_for(regime, cam_id):
+    """The camera's usual views for one light; refs.js stores up to three back to back."""
     key = (regime, cam_id)
     if key not in _ref_cache:
-        b64 = _refs.get(regime, {}).get(cam_id)
-        _ref_cache[key] = describe(np.frombuffer(base64.b64decode(b64), np.uint8)) if b64 else None
+        px = base64.b64decode(_refs.get(regime, {}).get(cam_id) or "")
+        _ref_cache[key] = [describe(np.frombuffer(px[i:i + W * H], np.uint8)) for i in range(0, len(px) - W * H + 1, W * H)]
     return _ref_cache[key]
 
 
@@ -268,7 +270,7 @@ def thumbnail(frame, sar):
 # ---- shared memory: recent samples and the previous sample per camera -------------------
 
 _lock = threading.Lock()
-_recent = {}      # id -> (t, outcome); outcome is a result dict, None (usual), "unclear" or "offline"
+_recent = {}      # id -> (t, outcome); outcome is a view dict ("off" when flagged), "unclear" or "offline"
 _last = {}        # id -> (t, light, gray), the sample before the current one
 _inflight = {}    # id -> threading.Event
 _timing = {"cameras": 0, "download": 0.0, "decode": 0.0, "judge": 0.0}  # seconds, summed; shown on /health
@@ -279,19 +281,20 @@ def judge(c, gray, thumb, when):
         return "unclear"
     cur = describe(gray)
     light = regimes(c, when)
-    usual = [u for u in (ref_for(r, c["id"]) for r in light) if u is not None]
+    t = min(T[r] for r in light)
+    usual = [u for r in light for u in refs_for(r, c["id"])]
     with _lock:
         last = _last.get(c["id"])
         _last[c["id"]] = (when.timestamp(), light, gray)
     home = max(similarity(cur, u) for u in usual) if usual else None
     recent = last and when.timestamp() - last[0] < LAST_KEEP and any(r in light for r in last[1])
     prev = similarity(cur, describe(last[2])) if recent else None
-    off = home < T if home is not None else prev is not None and prev < T
+    off = home < t if home is not None else prev is not None and prev < t
+    view = base64.b64encode(gray.tobytes()).decode()
     if not off:
-        return None
+        return {"id": c["id"], "gray": view}
     moved = prev is not None and prev < MOVED
-    return {"id": c["id"], "home": home, "moved": moved, "light": light,
-            "gray": base64.b64encode(gray.tobytes()).decode(), "jpeg": thumb(),
+    return {"id": c["id"], "off": True, "home": home, "moved": moved, "light": light, "gray": view, "jpeg": thumb(),
             "reason": "moved since last scan" if moved else "off its usual view"}
 
 
@@ -348,7 +351,7 @@ def pool_for(host):
 def start_job(ids):
     ids = [i for i in dict.fromkeys(ids) if i in CAMS]
     job = {"done": 0, "total": len(ids), "finished": False, "at": time.time(), "t": time.time(), "seen": time.time(),
-           "results": [], "offline": 0, "unclear": 0}
+           "results": [], "views": {}, "offline": 0, "unclear": 0}
     jid = secrets.token_urlsafe(9)
     with _lock:
         for k in [k for k, j in _jobs.items() if time.time() - j["t"] > JOB_KEEP]:
@@ -364,7 +367,9 @@ def start_job(ids):
             elif out == "unclear":
                 job["unclear"] += 1
             elif out:
-                job["results"].append(out)
+                job["views"][out["id"]] = out["gray"]
+                if out.get("off"):
+                    job["results"].append({k: v for k, v in out.items() if k != "off"})
             job["done"] += 1
             if job["done"] == job["total"]:
                 job["results"].sort(key=lambda r: r["home"] or 0)
